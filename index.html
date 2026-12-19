@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Send to Claude</title>
+<meta name="claude:search" content="A file drop box that sends documents, images, PDFs, code and data files to Claude. Files are saved with the page and Claude reads them in your chat after you say you sent them. Similar to attaching files to a message.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+--bg:#faf9f5;--card:#fff;--text:#1f1e1d;--muted:#6b6a68;--line:#e3e0d8;--accent:#c96442;--accent-text:#fff;--drop:#f3f0e8;--ok:#2d7a4b;--bad:#c0392b}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#1f1e1d;--card:#2a2927;--text:#f1efe8;--muted:#a09e98;--line:#3d3b37;--accent:#d97757;--accent-text:#1f1e1d;--drop:#262523;--ok:#5fc283;--bad:#ff7b6b}}
+:root[data-theme="dark"]{--bg:#1f1e1d;--card:#2a2927;--text:#f1efe8;--muted:#a09e98;--line:#3d3b37;--accent:#d97757;--accent-text:#1f1e1d;--drop:#262523;--ok:#5fc283;--bad:#ff7b6b}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:680px;margin:0 auto;padding:28px 18px 60px}
+h1{font:600 26px/1.2 Georgia,"Times New Roman",serif;margin:0 0 4px}
+.sub{color:var(--muted);margin:0 0 20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:16px}
+#drop{border:2px dashed var(--line);background:var(--drop);border-radius:12px;padding:30px 16px;text-align:center;cursor:pointer;color:var(--muted)}
+#drop.over{border-color:var(--accent);color:var(--text)}
+#drop strong{color:var(--text)}
+ul{list-style:none;margin:12px 0 0;padding:0}
+li{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)}
+li:first-child{border-top:0}
+.name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.size,.hint{color:var(--muted);font-size:13px}
+.x{border:0;background:none;color:var(--muted);font-size:20px;cursor:pointer;line-height:1;padding:2px 6px}
+textarea{width:100%;min-height:72px;resize:vertical;border:1px solid var(--line);border-radius:10px;padding:10px;background:var(--bg);color:var(--text);font:inherit}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+button.btn{background:var(--accent);color:var(--accent-text);border:0;border-radius:10px;padding:11px 20px;font:600 16px system-ui,sans-serif;cursor:pointer}
+button.btn.alt{background:none;color:var(--text);border:1px solid var(--line)}
+button.btn:disabled{opacity:.45;cursor:not-allowed}
+.ok{color:var(--ok)}.err{color:var(--bad)}
+.say{display:inline-block;background:var(--drop);border:1px solid var(--line);border-radius:8px;padding:2px 10px;font-weight:600}
+#out{white-space:pre-wrap;word-wrap:break-word;margin-top:12px}
+.hidden{display:none}
+button.btn.sm{padding:5px 12px;font-size:13px}
+.conv{background:var(--drop);border:1px solid var(--line);border-radius:10px;padding:8px 12px;margin:12px 0 0}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.6.0/mammoth.browser.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+<main>
+  <h1>Send to Claude</h1>
+  <p class="sub">Add files and press the button. They are saved with this page, and Claude reads them in your chat.</p>
+
+  <div class="card">
+    <div id="drop" tabindex="0" role="button" aria-label="Choose files">
+      <strong>Drop files here</strong> or tap to browse<br>
+      <span class="hint">PDF, images, text, code, CSV, JSON, Markdown, video. Up to 32 MB each.<br>Word (.docx) files are converted to PDF and Excel (.xlsx) files to CSV in your browser before upload.</span>
+    </div>
+    <input id="picker" type="file" multiple class="hidden">
+    <ul id="list"></ul>
+    <p class="hint conv hidden" id="convnote">Converted files are what gets uploaded, not your originals. Word to PDF keeps the text, headings, lists and table rows only: formatting, images and non-Latin characters are lost. Excel to CSV keeps cell values only (no formulas or formatting), with one CSV per sheet. Use Download to check a converted file first, or remove it with × and attach the original in the chat instead.</p>
+  </div>
+
+  <div class="card">
+    <textarea id="note" placeholder="Add a note for Claude (optional)"></textarea>
+    <div class="row">
+      <button class="btn" id="send" disabled>Send to Claude</button>
+      <span class="hint" id="status"></span>
+    </div>
+  </div>
+
+  <div class="card hidden" id="done">
+    <div id="doneMsg"></div>
+    <div class="row">
+      <button class="btn alt hidden" id="stage">Put message in my chat</button>
+      <button class="btn alt hidden" id="quick">Quick answer on this page</button>
+    </div>
+    <div id="out"></div>
+  </div>
+</main>
+
+<script>
+const MAX = 32 * 1024 * 1024;
+const T = {png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',gif:'image/gif',webp:'image/webp',svg:'image/svg+xml',
+  pdf:'application/pdf',mp4:'video/mp4',webm:'video/webm',css:'text/css',js:'text/javascript',
+  csv:'text/csv',md:'text/markdown',markdown:'text/markdown',json:'application/json'};
+'txt log tsv xml html htm jsx ts tsx py rb go rs java c cpp h cs php sh sql yml yaml toml ini tex'.split(' ').forEach(e => T[e] = 'text/plain');
+const TEXTY = t => /^text\//.test(t) || t === 'application/json';
+
+let queue = [], sent = [], lastAt = null, dl = null;
+const $ = id => document.getElementById(id);
+const drop = $('drop'), picker = $('picker'), list = $('list'), send = $('send'), statusEl = $('status');
+
+const fmt = n => n < 1024 ? n + ' B' : n < 1048576 ? (n/1024).toFixed(1) + ' KB' : (n/1048576).toFixed(1) + ' MB';
+const typeFor = f => T[(f.name.split('.').pop() || '').toLowerCase()];
+function setStatus(t, cls){ statusEl.textContent = t; statusEl.className = 'hint ' + (cls || ''); }
+
+function add(file, type, from, how){
+  if (file.size > MAX) throw new Error('converted file is over 32 MB');
+  queue.push({file, type, from, how});
+}
+
+async function docxToPdf(f){
+  if (!window.mammoth || !window.jspdf) throw new Error('converter did not load');
+  const {value: html} = await mammoth.convertToHtml({arrayBuffer: await f.arrayBuffer()});
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (!doc.body.textContent.trim()) throw new Error('no readable text found');
+  const pdf = new jspdf.jsPDF({unit: 'pt', format: 'a4'});
+  const M = 56, W = pdf.internal.pageSize.getWidth() - 2 * M, H = pdf.internal.pageSize.getHeight() - M;
+  let y = M;
+  const line = (text, size, bold, indent) => {
+    indent = indent || 0;
+    pdf.setFont('helvetica', bold ? 'bold' : 'normal'); pdf.setFontSize(size);
+    for (const l of pdf.splitTextToSize(text, W - indent)){
+      if (y + size > H){ pdf.addPage(); y = M; }
+      pdf.text(l, M + indent, y); y += size * 1.35;
+    }
+    y += size * 0.4;
+  };
+  for (const el of doc.body.children){
+    const tag = el.tagName, t = el.textContent.trim();
+    if (!t) continue;
+    if (/^H[1-6]$/.test(tag)) line(t, [20, 17, 15, 13, 12, 12][Number(tag[1]) - 1], true);
+    else if (tag === 'UL' || tag === 'OL') [...el.querySelectorAll('li')].forEach((li, i) => line((tag === 'OL' ? (i + 1) + '. ' : '\u2022 ') + li.textContent.trim(), 11, false, 14));
+    else if (tag === 'TABLE') [...el.querySelectorAll('tr')].forEach(tr => line([...tr.children].map(c => c.textContent.trim()).join(' | '), 10, false));
+    else line(t, 11, false);
+  }
+  return new File([pdf.output('blob')], f.name.replace(/\.docx$/i, '') + '.pdf', {type: 'application/pdf'});
+}
+
+async function xlsxToCsv(f){
+  if (!window.XLSX) throw new Error('converter did not load');
+  const wb = XLSX.read(await f.arrayBuffer(), {type: 'array'});
+  const base = f.name.replace(/\.[^.]+$/, ''), multi = wb.SheetNames.length > 1, out = [];
+  for (const n of wb.SheetNames){
+    const csv = XLSX.utils.sheet_to_csv(wb.Sheets[n]);
+    if (!csv.trim()) continue;
+    out.push(new File([csv], base + (multi ? ' - ' + n.replace(/[\\/:*?"<>|]/g, '_') : '') + '.csv', {type: 'text/csv'}));
+  }
+  if (!out.length) throw new Error('no data found');
+  return out;
+}
+
+async function addFiles(fl){
+  const bad = [];
+  for (const f of [...fl]){
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    try {
+      if (ext === 'docx'){
+        setStatus('Converting ' + f.name + ' to PDF…');
+        add(await docxToPdf(f), 'application/pdf', f.name, 'Word to PDF');
+        continue;
+      }
+      if (ext === 'xlsx' || ext === 'xlsm' || ext === 'xls'){
+        setStatus('Converting ' + f.name + ' to CSV…');
+        for (const c of await xlsxToCsv(f)) add(c, 'text/csv', f.name, 'Excel to CSV');
+        continue;
+      }
+    } catch (err){
+      bad.push(f.name + ' (conversion failed' + (err && err.message ? ': ' + err.message : '') + '; attach it in the chat instead)');
+      continue;
+    }
+    const type = typeFor(f);
+    if (!type) bad.push(f.name + ' (type not supported; attach it in the chat instead)');
+    else if (f.size > MAX) bad.push(f.name + ' (over 32 MB)');
+    else queue.push({file: f, type});
+  }
+  setStatus(bad.length ? 'Skipped: ' + bad.join(', ') : '', bad.length ? 'err' : '');
+  render();
+}
+
+function render(){
+  list.textContent = '';
+  queue.forEach((e, i) => {
+    const li = document.createElement('li');
+    const n = document.createElement('span'); n.className = 'name'; n.textContent = e.file.name;
+    if (e.how){ const t = document.createElement('div'); t.className = 'hint'; t.textContent = 'Converted from ' + e.from + ' (' + e.how + ')'; n.append(t); }
+    const s = document.createElement('span'); s.className = 'size'; s.textContent = fmt(e.file.size);
+    const x = document.createElement('button'); x.className = 'x'; x.textContent = '×';
+    x.setAttribute('aria-label', 'Remove ' + e.file.name);
+    x.onclick = () => { queue.splice(i, 1); render(); };
+    li.append(n, s);
+    if (e.how && dl){
+      const b = document.createElement('button'); b.className = 'btn alt sm'; b.textContent = 'Download';
+      b.onclick = async () => {
+        try { await dl.save({filename: e.file.name, data: e.file}); }
+        catch (err){ if (!err || err.code !== 'declined') setStatus('Could not save: ' + ((err && err.message) || 'unknown error'), 'err'); }
+      };
+      li.append(b);
+    }
+    li.append(x); list.append(li);
+  });
+  $('convnote').classList.toggle('hidden', !queue.some(e => e.how));
+  send.disabled = !queue.length;
+}
+
+if (window.claude) claude.use('downloads').then(d => { dl = d; render(); }).catch(() => {});
+drop.onclick = () => picker.click();
+drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' '){ e.preventDefault(); picker.click(); } };
+picker.onchange = () => { addFiles(picker.files); picker.value = ''; };
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
+send.onclick = async () => {
+  send.disabled = true; setStatus('Preparing…');
+  try {
+    if (!window.claude){ setStatus('This only works when opened from its claude.ai link, not from a saved copy.', 'err'); return; }
+    const assets = await claude.use('assets'), db = await claude.use('db');
+    if (!assets || !db){ setStatus('Sending needs editor access to this artifact.', 'err'); return; }
+    const files = [], fails = [], texts = [];
+    for (let i = 0; i < queue.length; i++){
+      const e = queue[i];
+      setStatus('Uploading ' + (i + 1) + ' of ' + queue.length + '…');
+      try {
+        const r = await assets.upload(new Blob([e.file], {type: e.type}));
+        files.push({name: e.file.name, id: r.id, type: e.type});
+        if (TEXTY(e.type) && e.file.size <= 200 * 1024) texts.push({name: e.file.name, text: await e.file.text()});
+      } catch (err){
+        fails.push(e.file.name + ': ' + ((err && err.message) || 'upload failed'));
+      }
+    }
+    if (!files.length){ setStatus(fails.join(' | ') || 'Nothing was uploaded.', 'err'); return; }
+    lastAt = new Date().toISOString();
+    const note = $('note').value.trim();
+    await db.doc('reviews/latest').set({at: lastAt, note, count: files.length, files});
+    sent = texts; queue = []; render(); $('note').value = '';
+    showDone(files.length, fails);
+    setStatus('');
+  } catch (err){
+    setStatus((err && err.message) || 'Something went wrong.', 'err');
+  } finally { send.disabled = !queue.length; }
+};
+
+async function showDone(n, fails){
+  const m = $('doneMsg'); m.textContent = '';
+  const a = document.createElement('div'); a.className = 'ok';
+  a.textContent = 'Sent ' + n + (n === 1 ? ' file.' : ' files.');
+  const b = document.createElement('div');
+  b.append('Now tell Claude in your chat: ');
+  const s = document.createElement('span'); s.className = 'say'; s.textContent = 'I sent the files';
+  b.append(s);
+  m.append(a, b);
+  if (fails.length){ const f = document.createElement('div'); f.className = 'err hint'; f.textContent = 'Not sent: ' + fails.join(' | '); m.append(f); }
+  $('out').textContent = ''; $('done').classList.remove('hidden');
+  try {
+    const room = await claude.use('room');
+    if (room && await room.canSendToClaudeSession() === 'available'){
+      const st = $('stage'); st.classList.remove('hidden');
+      st.onclick = () => { room.sendToClaudeSession({pack: 'reviews/latest', at: lastAt}); st.textContent = 'Added to your chat'; st.disabled = true; };
+    }
+  } catch (e) {}
+  try {
+    const sample = await claude.use('sample');
+    if (sample && sent.length){
+      const q = $('quick'); q.classList.remove('hidden'); q.disabled = false;
+      q.onclick = async () => {
+        q.disabled = true; $('out').textContent = 'Thinking…';
+        try {
+          const res = await sample('Briefly summarise these files.\n\n' + sent.map(t => '--- ' + t.name + ' ---\n' + t.text).join('\n\n'),
+            {cache: false, onText: ({text}) => { $('out').textContent = text; }});
+          $('out').textContent = res.text;
+        } catch (err){ $('out').textContent = (err && err.message) || 'Could not get an answer.'; }
+        q.disabled = false;
+      };
+    }
+  } catch (e) {}
+}
+</script>
+</body>
+</html>
